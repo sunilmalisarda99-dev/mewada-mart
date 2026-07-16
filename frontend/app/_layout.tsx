@@ -25,7 +25,7 @@ function NavGate() {
     const inAdmin = seg0 === '(admin)';
 
     if (!user) {
-      if (!inAuth) router.replace('/(auth)/login');
+      if (!inAuth) router.replace('/(auth)/welcome');
       return;
     }
     if (user.role === 'customer' && !inCustomer) router.replace('/(customer)/home');
