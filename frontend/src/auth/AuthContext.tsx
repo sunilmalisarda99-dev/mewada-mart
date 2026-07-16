@@ -102,16 +102,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const refreshMe = useCallback(async () => {
-    if (!token) return;
+    // Re-read persisted token/user in case OTP path just wrote them directly
+    const t = await store.get(TOKEN_KEY);
+    const u = await store.get(USER_KEY);
+    if (t) setToken(t);
+    if (u) try { setUser(JSON.parse(u)); } catch {}
+    if (!t) return;
     const res = await fetch(`${API}/api/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${t}` },
     });
     if (res.ok) {
-      const u = await res.json();
-      setUser(u);
-      await store.set(USER_KEY, JSON.stringify(u));
+      const nu = await res.json();
+      setUser(nu);
+      await store.set(USER_KEY, JSON.stringify(nu));
     }
-  }, [token]);
+  }, []);
 
   return (
     <AuthContext.Provider value={{ token, user, loading, login, register, logout, refreshMe }}>

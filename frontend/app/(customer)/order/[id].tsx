@@ -47,6 +47,12 @@ export default function OrderDetail() {
             <Text style={styles.oid}>#{o.id.slice(0, 8).toUpperCase()}</Text>
             <Text style={styles.total}>₹{o.total}</Text>
             <Text style={styles.txn}>Payment: {o.payment_status} • {o.payment_txn}</Text>
+            {o.tracking_number && (
+              <View style={styles.trackBox} testID="tracking-number">
+                <Ionicons name="location" size={16} color={COLORS.brand} />
+                <Text style={styles.trackText}>Tracking: {o.tracking_number}</Text>
+              </View>
+            )}
           </View>
 
           <Text style={styles.sectionTitle}>Tracking</Text>
@@ -110,6 +116,8 @@ const styles = StyleSheet.create({
   oid: { color: COLORS.muted, fontSize: 13 },
   total: { fontSize: 26, fontWeight: '800', color: COLORS.brand, marginTop: SPACING.xs },
   txn: { color: COLORS.success, marginTop: SPACING.xs, fontSize: 12 },
+  trackBox: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs, marginTop: SPACING.sm, backgroundColor: COLORS.brandLight, paddingHorizontal: SPACING.md, paddingVertical: SPACING.sm, borderRadius: RADIUS.sm, alignSelf: 'flex-start' },
+  trackText: { color: COLORS.brand, fontWeight: '700', fontSize: 13, fontFamily: 'monospace' },
   sectionTitle: { fontSize: 13, fontWeight: '700', color: COLORS.onSurfaceSecondary, marginTop: SPACING.xl, marginBottom: SPACING.md, textTransform: 'uppercase', letterSpacing: 0.5 },
   timeline: { paddingLeft: SPACING.sm },
   step: { flexDirection: 'row', gap: SPACING.md, position: 'relative', paddingBottom: SPACING.lg },

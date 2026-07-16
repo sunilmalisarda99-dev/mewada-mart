@@ -76,6 +76,24 @@ class LoginIn(BaseModel):
     email: EmailStr
     password: str
 
+class OTPSendIn(BaseModel):
+    phone: str = Field(min_length=10, max_length=15)
+
+class OTPVerifyIn(BaseModel):
+    phone: str
+    code: str
+    name: Optional[str] = None  # required if new user
+
+class RazorpayCreateIn(BaseModel):
+    address: str
+    phone: str
+
+class RazorpayVerifyIn(BaseModel):
+    order_id: str  # our order id
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
 class UserOut(BaseModel):
     id: str
     email: EmailStr
@@ -198,6 +216,44 @@ async def login(body: LoginIn):
 async def me(user=Depends(get_current_user)):
     return user_to_out(user)
 
+# ---------- OTP Login (Mock — always 123456 in this env) ----------
+MOCK_OTP = "123456"
+
+@api.post("/auth/otp/send")
+async def otp_send(body: OTPSendIn):
+    # Store the OTP with expiry for realism (still always 123456 for demo)
+    await db.otps.update_one(
+        {"phone": body.phone},
+        {"$set": {"code": MOCK_OTP, "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()}},
+        upsert=True,
+    )
+    logger.info(f"[MOCK OTP] Phone {body.phone} -> code {MOCK_OTP}")
+    return {"ok": True, "mock_hint": f"Use code {MOCK_OTP} (mock mode)"}
+
+@api.post("/auth/otp/verify", response_model=TokenOut)
+async def otp_verify(body: OTPVerifyIn):
+    rec = await db.otps.find_one({"phone": body.phone})
+    if not rec or rec.get("code") != body.code:
+        raise HTTPException(status_code=401, detail="Invalid or expired OTP")
+    # Find or create customer account keyed by phone
+    user = await db.users.find_one({"phone": body.phone})
+    if not user:
+        uid = str(uuid.uuid4())
+        user = {
+            "id": uid,
+            "phone": body.phone,
+            "email": f"{body.phone}@phone.mewadamart.in",
+            "password_hash": hash_password(str(uuid.uuid4())),
+            "name": body.name or f"User {body.phone[-4:]}",
+            "role": "customer",
+            "created_at": now_iso(),
+            "is_active": True,
+        }
+        await db.users.insert_one(user)
+    await db.otps.delete_one({"phone": body.phone})
+    token = create_token(user["id"], user["role"])
+    return TokenOut(access_token=token, user=user_to_out(user))
+
 # ---------- Categories & Products (public browse) ----------
 @api.get("/categories")
 async def list_categories():
@@ -315,6 +371,83 @@ async def remove_cart(body: CartItemIn, user=Depends(require_roles("customer")))
     return {"ok": True}
 
 # ---------- Checkout & Orders ----------
+def _gen_tracking_number() -> str:
+    return f"MEW{uuid.uuid4().hex[:10].upper()}"
+
+@api.post("/payments/razorpay/order")
+async def razorpay_create_order(body: RazorpayCreateIn, user=Depends(require_roles("customer"))):
+    """Mock Razorpay order creation. In production, calls Razorpay Orders API."""
+    cart = await db.carts.find_one({"user_id": user["id"]})
+    if not cart or not cart.get("items"):
+        raise HTTPException(status_code=400, detail="Cart is empty")
+    total = 0.0
+    for it in cart["items"]:
+        p = await db.products.find_one({"id": it["product_id"]}, {"_id": 0})
+        if p:
+            total += p["price"] * it["qty"]
+    rzp_order_id = f"order_MOCK{uuid.uuid4().hex[:14]}"
+    # Persist a pending intent so verify can match
+    await db.payment_intents.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "razorpay_order_id": rzp_order_id,
+        "amount": round(total, 2),
+        "address": body.address,
+        "phone": body.phone,
+        "status": "created",
+        "created_at": now_iso(),
+    })
+    return {
+        "razorpay_order_id": rzp_order_id,
+        "amount": int(total * 100),  # paise
+        "currency": "INR",
+        "key_id": "rzp_mock_key",
+        "mock_mode": True,
+    }
+
+@api.post("/payments/razorpay/verify")
+async def razorpay_verify(body: RazorpayVerifyIn, user=Depends(require_roles("customer"))):
+    """Mock signature verification. In production, verify HMAC of order_id|payment_id with secret."""
+    intent = await db.payment_intents.find_one({"razorpay_order_id": body.razorpay_order_id, "user_id": user["id"]})
+    if not intent:
+        raise HTTPException(status_code=404, detail="Payment intent not found")
+    # In real integration: hmac.new(secret, f"{order_id}|{payment_id}".encode(), sha256).hexdigest() == signature
+    if not body.razorpay_signature.startswith("mock_sig_"):
+        raise HTTPException(status_code=400, detail="Invalid signature")
+
+    # Build order from cart
+    cart = await db.carts.find_one({"user_id": user["id"]})
+    if not cart or not cart.get("items"):
+        raise HTTPException(status_code=400, detail="Cart is empty")
+    items = []; seller_ids = set(); total = 0.0
+    for it in cart["items"]:
+        p = await db.products.find_one({"id": it["product_id"]}, {"_id": 0})
+        if not p: continue
+        items.append({"product_id": p["id"], "title": p["title"], "price": p["price"],
+                      "qty": it["qty"], "image_url": p.get("image_url"), "seller_id": p["seller_id"]})
+        seller_ids.add(p["seller_id"]); total += p["price"] * it["qty"]
+
+    oid = str(uuid.uuid4())
+    order = {
+        "id": oid, "user_id": user["id"], "user_name": user["name"],
+        "items": items, "total": round(total, 2),
+        "address": intent["address"], "phone": intent["phone"],
+        "payment_method": "razorpay",
+        "payment_status": "paid",
+        "payment_txn": body.razorpay_payment_id,
+        "razorpay_order_id": body.razorpay_order_id,
+        "status": "placed",
+        "seller_ids": list(seller_ids),
+        "timeline": [{"status": "placed", "at": now_iso()}],
+        "tracking_number": None,
+        "created_at": now_iso(),
+    }
+    await db.orders.insert_one(order)
+    await db.payment_intents.update_one({"razorpay_order_id": body.razorpay_order_id}, {"$set": {"status": "paid", "order_id": oid}})
+    await db.carts.update_one({"user_id": user["id"]}, {"$set": {"items": []}})
+    order.pop("_id", None)
+    return order
+
 @api.post("/checkout")
 async def checkout(body: CheckoutIn, user=Depends(require_roles("customer"))):
     cart = await db.carts.find_one({"user_id": user["id"]})
@@ -393,8 +526,11 @@ async def update_order_status(oid: str, body: OrderStatusIn, user=Depends(requir
         raise HTTPException(status_code=403, detail="Forbidden")
     tl = o.get("timeline", [])
     tl.append({"status": body.status, "at": now_iso()})
-    await db.orders.update_one({"id": oid}, {"$set": {"status": body.status, "timeline": tl}})
-    return {"ok": True, "status": body.status}
+    update: dict = {"status": body.status, "timeline": tl}
+    if body.status == "shipped" and not o.get("tracking_number"):
+        update["tracking_number"] = _gen_tracking_number()
+    await db.orders.update_one({"id": oid}, {"$set": update})
+    return {"ok": True, "status": body.status, "tracking_number": update.get("tracking_number", o.get("tracking_number"))}
 
 # ---------- Returns ----------
 @api.post("/returns")

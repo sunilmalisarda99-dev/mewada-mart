@@ -20,7 +20,22 @@ export default function Checkout() {
   const pay = async () => {
     setErr(null); setBusy(true);
     try {
-      const order = await apiFetch(token, '/api/checkout', { method: 'POST', body: JSON.stringify({ address, phone, payment_method: 'mock_card' }) });
+      // Step 1: create Razorpay order (mock)
+      const rz = await apiFetch(token, '/api/payments/razorpay/order', {
+        method: 'POST', body: JSON.stringify({ address, phone }),
+      });
+      // Step 2: mock signature (in a real app, Razorpay Checkout SDK returns this)
+      const razorpay_payment_id = `pay_MOCK${Math.random().toString(36).slice(2, 14)}`;
+      const razorpay_signature = `mock_sig_${Math.random().toString(36).slice(2, 20)}`;
+      const order = await apiFetch(token, '/api/payments/razorpay/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          order_id: rz.razorpay_order_id,
+          razorpay_order_id: rz.razorpay_order_id,
+          razorpay_payment_id,
+          razorpay_signature,
+        }),
+      });
       router.replace(`/(customer)/order/${order.id}`);
     } catch (e: any) { setErr(e.message); }
     finally { setBusy(false); }
@@ -41,13 +56,13 @@ export default function Checkout() {
 
           <Text style={styles.section}>Payment (Mock)</Text>
           <View style={styles.card}>
-            <View style={styles.cardHead}><Ionicons name="card" size={22} color={COLORS.brand} /><Text style={styles.cardHeadText}>Mock Card Payment</Text></View>
+            <View style={styles.cardHead}><Ionicons name="card" size={22} color={COLORS.brand} /><Text style={styles.cardHeadText}>Razorpay (Test Mode)</Text></View>
             <TextInput testID="co-card" value={card} onChangeText={setCard} style={styles.input} placeholder="Card number" placeholderTextColor={COLORS.muted} />
             <View style={{ flexDirection: 'row', gap: SPACING.md }}>
               <TextInput testID="co-expiry" value={expiry} onChangeText={setExpiry} style={[styles.input, { flex: 1 }]} placeholder="MM/YY" placeholderTextColor={COLORS.muted} />
               <TextInput testID="co-cvv" value={cvv} onChangeText={setCvv} style={[styles.input, { flex: 1 }]} placeholder="CVV" secureTextEntry placeholderTextColor={COLORS.muted} />
             </View>
-            <Text style={styles.note}>* Mock flow — no real charges are made. Payment always succeeds.</Text>
+            <Text style={styles.note}>* Razorpay test mode — no real charges. In production, swap `mock_sig_` verification for HMAC-SHA256 on server.</Text>
           </View>
           {err && <Text style={styles.err} testID="co-error">{err}</Text>}
         </ScrollView>
