@@ -1,0 +1,192 @@
+{
+  "app_name": "Mewada Mart",
+  "personality": "1 iOS-Native Clean",
+  "personality_one_liner": "A minimal, modern, and highly legible platform where the products are the heroes, accented by a single vibrant saffron to reflect its Indian roots.",
+  "color": {
+    "surface": "#FFFFFF",
+    "onSurface": "#18181B",
+    "surfaceSecondary": "#F4F4F5",
+    "onSurfaceSecondary": "#3F3F46",
+    "surfaceTertiary": "#E4E4E7",
+    "onSurfaceTertiary": "#52525B",
+    "surfaceInverse": "#18181B",
+    "onSurfaceInverse": "#FFFFFF",
+    "brand": "#E65100",
+    "brandPrimary": "#E65100",
+    "onBrandPrimary": "#FFFFFF",
+    "brandSecondary": "#FFCC80",
+    "onBrandSecondary": "#E65100",
+    "brandTertiary": "#FFF3E0",
+    "onBrandTertiary": "#E65100",
+    "success": "#16A34A",
+    "onSuccess": "#FFFFFF",
+    "warning": "#F59E0B",
+    "onWarning": "#FFFFFF",
+    "error": "#DC2626",
+    "onError": "#FFFFFF",
+    "info": "#0891B2",
+    "onInfo": "#FFFFFF",
+    "border": "#E4E4E7",
+    "borderStrong": "#A1A1AA",
+    "divider": "#F4F4F5"
+  },
+  "typography": {
+    "displayFontFamily": "Plus Jakarta Sans",
+    "textFontFamily": "Plus Jakarta Sans",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Generous vertical breathing room. Cards and containers use comfortable padding. Empty space is intentional. Sticky CTAs always reserve space at the bottom.",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": "1",
+  "navigation": "bottom_tabs",
+  "icon_set": "Phosphor",
+  "glassmorphism": {
+    "enabled": true,
+    "do's": [
+      "Use on bottom tab bar when content scrolls behind it",
+      "Use on sticky headers over scrolling feeds",
+      "Use on sticky CTA container at the bottom of the screen"
+    ],
+    "dont's": [
+      "Never apply to standard form fields",
+      "Never apply to cards in dense lists",
+      "Avoid on low-end Android targets (fallback to solid surfaceSecondary)"
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Customer Home",
+      "purpose": "Discover products, categories, and latest promotions intuitively.",
+      "states": {
+        "loading": "Centered spinner",
+        "empty": "Illustration with 'No products available at the moment' and a retry button",
+        "error": "Readable message with 'Retry' button"
+      },
+      "layout": "Sticky glass header with search bar. Vertical ScrollView. A featured horizontal carousel (hero cards) at the top. Below that, a 2-column product grid (flexWrap: wrap, justifyContent: space-between, width: 48% per card) for seamless browsing. Generous padding around the grid."
+    },
+    {
+      "name": "Product Details",
+      "purpose": "Provide a clean, focused view of a single product to drive conversion.",
+      "states": {
+        "loading": "Centered spinner",
+        "empty": "N/A - Accessed from existing products",
+        "error": "Readable message with 'Go Back' button"
+      },
+      "layout": "Large hero image at the top (full width). Product title, price, and clean specs below in a single column. No dense text. Sticky 'Add to Cart' / 'Buy Now' button pinned to the bottom (thumb zone) with safe-area clearance."
+    },
+    {
+      "name": "Customer Cart & Checkout",
+      "purpose": "Review items and easily complete the transaction with a mock payment.",
+      "states": {
+        "loading": "Centered spinner",
+        "empty": "Icon of empty cart + 'Your cart is empty' + 'Start Shopping' CTA",
+        "error": "Readable message with 'Retry' button"
+      },
+      "layout": "List view of cart items with swipe-to-delete. Clean price breakdown summary. Sticky 'Proceed to Checkout' primary CTA at the bottom. Single column layout for checkout form, labels above inputs."
+    },
+    {
+      "name": "Seller Dashboard",
+      "purpose": "Give sellers an immediate overview of sales, orders, and products.",
+      "states": {
+        "loading": "Centered spinner",
+        "empty": "Illustration + 'No sales data yet' + 'Add your first product' CTA",
+        "error": "Readable message with 'Retry' button"
+      },
+      "layout": "Segmented controls for date ranges. High-contrast metric cards (Sales, Orders) in a 2-col grid. Recent orders in a clean list below with prominent status tags (surfaceTertiary background, brand word color)."
+    },
+    {
+      "name": "Order Tracking (Seller/Customer)",
+      "purpose": "View real-time status and timeline of an order.",
+      "states": {
+        "loading": "Centered spinner",
+        "empty": "N/A",
+        "error": "Readable message with 'Retry' button"
+      },
+      "layout": "Order summary card at the top. Vertical timeline view using icons and lines to show progression (Placed, Shipped, Delivered). Minimal visual noise."
+    },
+    {
+      "name": "Admin Dashboard",
+      "purpose": "Manage users, sellers, KYC approvals, and platform revenue.",
+      "states": {
+        "loading": "Centered spinner",
+        "empty": "Icon + 'No pending actions'",
+        "error": "Readable message with 'Retry' button"
+      },
+      "layout": "Quick summary metrics at the top. Tabbed or segmented view for (Pending KYC, Active Sellers, Reports). List items for KYC approvals feature a clear 'Approve' (success color) and 'Reject' (error color) action."
+    }
+  ],
+  "images": {
+    "hero_shopping_lifestyle": {
+      "url": "https://images.unsplash.com/photo-1758522484646-c8694d1784fa",
+      "alt": "Man shopping online holding credit card"
+    },
+    "product_clothes_1": {
+      "url": "https://images.unsplash.com/photo-1666358060494-8b676cc94be7",
+      "alt": "Minimal white dresses on a rack"
+    },
+    "product_clothes_2": {
+      "url": "https://images.unsplash.com/photo-1467043237213-65f2da53396f",
+      "alt": "Minimal outfit styling"
+    },
+    "product_perfume": {
+      "url": "https://images.pexels.com/photos/27274783/pexels-photo-27274783.jpeg",
+      "alt": "Elegant perfume bottle"
+    },
+    "product_decor": {
+      "url": "https://images.pexels.com/photos/11507951/pexels-photo-11507951.jpeg",
+      "alt": "Minimalist wooden ornament"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Strictly follow the 1 iOS-Native Clean personality. UI must feel premium, sparse, and clean. Emphasize negative space and use the single brand accent (#E65100) sparingly (buttons, active states).",
+    "Ensure zero usage of indigo, violet, purple, or any blues. Default to greyscale tones (zinc/slate equivalents) for text and structure.",
+    "Implement the sticky primary CTA pattern (pinned at bottom above home indicator) for all core actions (Add to Cart, Checkout, Submit KYC). Content MUST scroll behind it.",
+    "For the customer home screen, use a 2-column product grid with `flexWrap: 'wrap'` and `justifyContent: 'space-between'`. Ensure cards fill horizontal space properly.",
+    "Use Phosphor icons consistently across all tabs and actions. Keep weight uniform (e.g., all regular or all thin).",
+    "Seller and Admin Dashboards must avoid feeling like dense web apps. Use clean, rounded metric cards with large numbers and subtle shadows.",
+    "Order tracking should utilize a vertical timeline design (nodes and connecting lines) for clear status visibility.",
+    "Use expo-image for all images. If placing any text directly over a hero image, you MUST implement a gradient scrim (transparent to surfaceInverse) behind the text to ensure WCAG contrast compliance.",
+    "Ensure the Seller registration flow correctly accommodates file/image uploads for Aadhaar and PAN verification.",
+    "Add haptic feedback to primary CTAs, segmented control changes, and tab bar presses."
+  ],
+  "haptics": {
+    "button_primary": "impactLight",
+    "tab_press": "selection",
+    "toggle_switch": "impactLight",
+    "pull_to_refresh": "impactMedium",
+    "success_action": "notificationSuccess",
+    "error_action": "notificationError"
+  }
+}
