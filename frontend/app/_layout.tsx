@@ -1,33 +1,62 @@
-import { Stack } from "expo-router";
-import * as SplashScreen from "expo-splash-screen";
-import { useEffect } from "react";
-import { LogBox } from "react-native";
+import { Stack, useRouter, useSegments } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
+import { useEffect } from 'react';
+import { LogBox, View, ActivityIndicator } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { useIconFonts } from "@/src/hooks/use-icon-fonts";
+import { useIconFonts } from '@/src/hooks/use-icon-fonts';
+import { AuthProvider, useAuth } from '@/src/auth/AuthContext';
+import { COLORS } from '@/src/theme';
 
-
-// Disable logbox errors etc so that users can see the app
-// and agent works as expected.
-LogBox.ignoreAllLogs(true)
-
-// Keep the native splash visible from cold start until icon fonts register.
-// Required because @expo/vector-icons' componentDidMount fallback fires
-// Font.loadAsync against a broken vendor path if any <Icon> mounts before
-// the family is registered — which throws on Android Expo Go.
+LogBox.ignoreAllLogs(true);
 SplashScreen.preventAutoHideAsync();
+
+function NavGate() {
+  const { user, loading } = useAuth();
+  const segments = useSegments();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (loading) return;
+    const seg0 = segments[0];
+    const inAuth = seg0 === '(auth)';
+    const inCustomer = seg0 === '(customer)';
+    const inSeller = seg0 === '(seller)';
+    const inAdmin = seg0 === '(admin)';
+
+    if (!user) {
+      if (!inAuth) router.replace('/(auth)/login');
+      return;
+    }
+    if (user.role === 'customer' && !inCustomer) router.replace('/(customer)/home');
+    else if (user.role === 'seller' && !inSeller) router.replace('/(seller)/dashboard');
+    else if (user.role === 'admin' && !inAdmin) router.replace('/(admin)/dashboard');
+  }, [user, loading, segments]);
+
+  if (loading) {
+    return (
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.surface }}>
+        <ActivityIndicator color={COLORS.brand} />
+      </View>
+    );
+  }
+  return <Stack screenOptions={{ headerShown: false }} />;
+}
 
 export default function RootLayout() {
   const [loaded, error] = useIconFonts();
 
   useEffect(() => {
-    if (loaded || error) {
-      SplashScreen.hideAsync();
-    }
+    if (loaded || error) SplashScreen.hideAsync();
   }, [loaded, error]);
 
-  // If the CDN is unreachable we fall through on error rather than wedging
-  // the app — icons will tofu, but the app still boots.
   if (!loaded && !error) return null;
 
-  return <Stack screenOptions={{ headerShown: false }} />;
+  return (
+    <SafeAreaProvider>
+      <AuthProvider>
+        <NavGate />
+      </AuthProvider>
+    </SafeAreaProvider>
+  );
 }
