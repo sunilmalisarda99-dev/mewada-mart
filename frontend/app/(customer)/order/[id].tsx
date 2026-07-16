@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput, KeyboardAvoidingView, Platform, Linking } from 'react-native';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
@@ -8,6 +8,7 @@ import { useAuth, apiFetch } from '@/src/auth/AuthContext';
 import { COLORS, SPACING, RADIUS } from '@/src/theme';
 
 const STEPS = ['placed', 'shipped', 'delivered'];
+const API = process.env.EXPO_PUBLIC_BACKEND_URL;
 
 export default function OrderDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -16,19 +17,63 @@ export default function OrderDetail() {
   const [o, setO] = useState<any>(null);
   const [showReturn, setShowReturn] = useState(false);
   const [reason, setReason] = useState('');
+  const [selectedItems, setSelectedItems] = useState<string[]>([]);
+  const [existingReturn, setExistingReturn] = useState<any>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
 
   const load = useCallback(async () => {
     try { setO(await apiFetch(token, `/api/orders/${id}`)); } catch { setO(null); }
+    try {
+      const rs = await apiFetch(token, '/api/returns');
+      const found = (rs || []).find((r: any) => r.order_id === id);
+      setExistingReturn(found || null);
+    } catch {}
   }, [id, token]);
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
+  const toggleItem = (pid: string) => {
+    setSelectedItems(prev => prev.includes(pid) ? prev.filter(p => p !== pid) : [...prev, pid]);
+  };
+
   const submitReturn = async () => {
+    setMsg(null);
     try {
-      await apiFetch(token, '/api/returns', { method: 'POST', body: JSON.stringify({ order_id: id, reason }) });
-      setMsg('Return request submitted'); setShowReturn(false); setReason('');
+      const body: any = { order_id: id, reason };
+      if (selectedItems.length > 0) body.item_product_ids = selectedItems;
+      await apiFetch(token, '/api/returns', { method: 'POST', body: JSON.stringify(body) });
+      setMsg('Return request submitted');
+      setShowReturn(false); setReason(''); setSelectedItems([]);
+      load();
     } catch (e: any) { setMsg(e.message); }
+  };
+
+  const openInvoice = async () => {
+    setDownloading(true);
+    try {
+      const url = `${API}/api/orders/${id}/invoice`;
+      // Use an in-app browser or system browser with Bearer via a tokenized preview URL.
+      // For simplicity we fetch as blob (web) and open, or Linking on native.
+      if (Platform.OS === 'web') {
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const blob = await res.blob();
+        const objUrl = URL.createObjectURL(blob);
+        window.open(objUrl, '_blank');
+      } else {
+        // On native, use expo-web-browser style — since we can't send Bearer via Linking,
+        // fall back to sharing the PDF via a data URI.
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const blob = await res.blob();
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const dataUrl = reader.result as string;
+          Linking.openURL(dataUrl).catch(() => setMsg('Could not open invoice'));
+        };
+        reader.readAsDataURL(blob);
+      }
+    } catch (e: any) { setMsg(e.message); }
+    finally { setDownloading(false); }
   };
 
   if (!o) return <SafeAreaView style={styles.safe}><ActivityIndicator color={COLORS.brand} style={{ marginTop: 40 }} /></SafeAreaView>;
@@ -88,7 +133,30 @@ export default function OrderDetail() {
           <Text style={styles.desc}>{o.address}</Text>
           <Text style={styles.desc}>{o.phone}</Text>
 
-          {o.status === 'delivered' && (
+          <Pressable testID="download-invoice" style={styles.invoiceBtn} onPress={openInvoice} disabled={downloading}>
+            <Ionicons name="document-text-outline" size={18} color={COLORS.onSurface} />
+            <Text style={styles.invoiceBtnText}>{downloading ? 'Preparing…' : 'Download Invoice (PDF)'}</Text>
+          </Pressable>
+
+          {existingReturn && (
+            <View style={styles.returnBanner} testID="existing-return">
+              <View style={styles.rowBetween}>
+                <Text style={styles.retBannerTitle}>Return {existingReturn.status.toUpperCase()}</Text>
+                {existingReturn.refund_status === 'refunded' && (
+                  <View style={styles.refundedPill}><Text style={styles.refundedText}>REFUNDED</Text></View>
+                )}
+              </View>
+              <Text style={styles.retBannerLine}>Reason: {existingReturn.reason}</Text>
+              <Text style={styles.retBannerLine}>Refund: ₹{existingReturn.refund_amount ?? 0} • {existingReturn.refund_status}</Text>
+              {existingReturn.refund_txn && <Text style={styles.retBannerTxn}>{existingReturn.refund_txn}</Text>}
+              <Pressable testID="view-return" style={styles.viewRetBtn} onPress={() => router.push(`/(customer)/return/${existingReturn.id}`)}>
+                <Text style={styles.viewRetText}>View return details</Text>
+                <Ionicons name="chevron-forward" size={16} color={COLORS.brand} />
+              </Pressable>
+            </View>
+          )}
+
+          {o.status === 'delivered' && !existingReturn && (
             <Pressable testID="request-return" style={styles.retBtn} onPress={() => setShowReturn(v => !v)}>
               <Ionicons name="return-up-back" size={18} color={COLORS.brand} />
               <Text style={styles.retBtnText}>Request Return</Text>
@@ -96,6 +164,24 @@ export default function OrderDetail() {
           )}
           {showReturn && (
             <View style={styles.retBox}>
+              <Text style={styles.retFormLabel}>Select items to return (leave empty for entire order)</Text>
+              {o.items.map((it: any) => {
+                const sel = selectedItems.includes(it.product_id);
+                return (
+                  <Pressable
+                    key={it.product_id}
+                    testID={`ret-item-${it.product_id}`}
+                    onPress={() => toggleItem(it.product_id)}
+                    style={styles.retItem}
+                  >
+                    <Ionicons name={sel ? 'checkbox' : 'square-outline'} size={22} color={sel ? COLORS.brand : COLORS.muted} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.retItemTitle} numberOfLines={1}>{it.title}</Text>
+                      <Text style={styles.retItemSub}>₹{it.price} × {it.qty}</Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
               <TextInput testID="return-reason" style={styles.input} value={reason} onChangeText={setReason} multiline placeholder="Reason for return" placeholderTextColor={COLORS.muted} />
               <Pressable testID="return-submit" style={styles.submitRet} onPress={submitReturn}><Text style={styles.submitRetText}>Submit</Text></Pressable>
             </View>
@@ -132,6 +218,21 @@ const styles = StyleSheet.create({
   desc: { color: COLORS.onSurfaceSecondary, marginBottom: SPACING.xs },
   retBtn: { flexDirection: 'row', gap: SPACING.sm, borderWidth: 1.5, borderColor: COLORS.brand, borderRadius: RADIUS.md, padding: SPACING.md, alignItems: 'center', justifyContent: 'center', marginTop: SPACING.lg },
   retBtnText: { color: COLORS.brand, fontWeight: '700' },
+  invoiceBtn: { flexDirection: 'row', gap: SPACING.sm, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.md, padding: SPACING.md, alignItems: 'center', justifyContent: 'center', marginTop: SPACING.lg, backgroundColor: COLORS.surfaceSecondary },
+  invoiceBtnText: { color: COLORS.onSurface, fontWeight: '600' },
+  returnBanner: { marginTop: SPACING.lg, padding: SPACING.md, backgroundColor: COLORS.brandLight, borderRadius: RADIUS.md, borderLeftWidth: 3, borderLeftColor: COLORS.brand },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  retBannerTitle: { fontWeight: '700', color: COLORS.onSurface },
+  retBannerLine: { color: COLORS.onSurfaceSecondary, marginTop: SPACING.xs, fontSize: 13 },
+  retBannerTxn: { color: COLORS.muted, marginTop: SPACING.xs, fontSize: 11, fontFamily: 'monospace' },
+  refundedPill: { backgroundColor: COLORS.success, paddingHorizontal: SPACING.sm, paddingVertical: 2, borderRadius: RADIUS.pill },
+  refundedText: { color: COLORS.surface, fontSize: 10, fontWeight: '800' },
+  viewRetBtn: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs, marginTop: SPACING.sm, alignSelf: 'flex-start' },
+  viewRetText: { color: COLORS.brand, fontWeight: '600', fontSize: 13 },
+  retFormLabel: { fontSize: 12, color: COLORS.muted, marginBottom: SPACING.sm },
+  retItem: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, paddingVertical: SPACING.sm },
+  retItemTitle: { color: COLORS.onSurface, fontWeight: '500' },
+  retItemSub: { color: COLORS.muted, fontSize: 12, marginTop: 2 },
   retBox: { marginTop: SPACING.md },
   input: { borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.md, padding: SPACING.md, minHeight: 80, color: COLORS.onSurface },
   submitRet: { backgroundColor: COLORS.brand, borderRadius: RADIUS.md, padding: SPACING.md, alignItems: 'center', marginTop: SPACING.sm },

@@ -1,12 +1,28 @@
 import React from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '@/src/auth/AuthContext';
 import { COLORS, SPACING, RADIUS } from '@/src/theme';
 
 export default function Profile() {
   const { user, logout } = useAuth();
+  const router = useRouter();
+
+  const menu: { icon: string; label: string; route?: string; testID?: string }[] = [
+    { icon: 'cube-outline', label: 'My Orders', route: user?.role === 'customer' ? '/(customer)/orders' : undefined, testID: 'menu-orders' },
+  ];
+  if (user?.role === 'customer') {
+    menu.push({ icon: 'return-up-back-outline', label: 'My Returns & Refunds', route: '/(customer)/returns', testID: 'menu-returns' });
+  }
+  menu.push(
+    { icon: 'location-outline', label: 'Addresses' },
+    { icon: 'card-outline', label: 'Payment Methods' },
+    { icon: 'help-circle-outline', label: 'Help & Support' },
+    { icon: 'shield-checkmark-outline', label: 'Privacy' },
+  );
+
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView contentContainerStyle={{ padding: SPACING.lg }}>
@@ -16,18 +32,18 @@ export default function Profile() {
         <View style={styles.rolePill}><Text style={styles.roleText}>{user?.role?.toUpperCase()}</Text></View>
 
         <View style={styles.menu}>
-          {[
-            { icon: 'cube-outline', label: 'My Orders' },
-            { icon: 'location-outline', label: 'Addresses' },
-            { icon: 'card-outline', label: 'Payment Methods' },
-            { icon: 'help-circle-outline', label: 'Help & Support' },
-            { icon: 'shield-checkmark-outline', label: 'Privacy' },
-          ].map((m) => (
-            <View key={m.label} style={styles.item}>
+          {menu.map((m) => (
+            <Pressable
+              key={m.label}
+              testID={m.testID}
+              onPress={() => m.route && router.push(m.route as any)}
+              disabled={!m.route}
+              style={({ pressed }) => [styles.item, pressed && m.route && styles.itemPressed]}
+            >
               <Ionicons name={m.icon as any} size={20} color={COLORS.onSurfaceSecondary} />
               <Text style={styles.itemText}>{m.label}</Text>
               <Ionicons name="chevron-forward" size={18} color={COLORS.muted} />
-            </View>
+            </Pressable>
           ))}
         </View>
 
@@ -49,7 +65,8 @@ const styles = StyleSheet.create({
   rolePill: { alignSelf: 'center', backgroundColor: COLORS.brandLight, paddingHorizontal: SPACING.md, paddingVertical: SPACING.xs, borderRadius: RADIUS.pill, marginTop: SPACING.sm },
   roleText: { color: COLORS.brand, fontWeight: '700', fontSize: 11 },
   menu: { marginTop: SPACING.xl, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.md, overflow: 'hidden' },
-  item: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, padding: SPACING.md, borderBottomWidth: 1, borderBottomColor: COLORS.divider },
+  item: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, padding: SPACING.md, borderBottomWidth: 1, borderBottomColor: COLORS.border },
+  itemPressed: { backgroundColor: COLORS.surfaceSecondary },
   itemText: { flex: 1, color: COLORS.onSurface, fontWeight: '500' },
   logout: { flexDirection: 'row', gap: SPACING.sm, borderWidth: 1, borderColor: COLORS.error, borderRadius: RADIUS.md, padding: SPACING.md, alignItems: 'center', justifyContent: 'center', marginTop: SPACING.xl },
   logoutText: { color: COLORS.error, fontWeight: '700' },

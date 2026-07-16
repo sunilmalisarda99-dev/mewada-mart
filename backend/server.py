@@ -1,10 +1,12 @@
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, status
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.responses import StreamingResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import re
+import io
 import logging
 import uuid
 import bcrypt
@@ -13,6 +15,11 @@ from pathlib import Path
 from pydantic import BaseModel, EmailStr, Field
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
+from reportlab.lib.pagesizes import A4
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -134,6 +141,10 @@ class OrderStatusIn(BaseModel):
 class ReturnIn(BaseModel):
     order_id: str
     reason: str
+    item_product_ids: Optional[List[str]] = None  # if omitted, entire order
+
+class RefundIn(BaseModel):
+    note: Optional[str] = None
 
 class KYCDecisionIn(BaseModel):
     approve: bool
@@ -532,36 +543,245 @@ async def update_order_status(oid: str, body: OrderStatusIn, user=Depends(requir
     await db.orders.update_one({"id": oid}, {"$set": update})
     return {"ok": True, "status": body.status, "tracking_number": update.get("tracking_number", o.get("tracking_number"))}
 
-# ---------- Returns ----------
+# ---------- Returns & Refunds ----------
+RETURN_WINDOW_DAYS = 7
+
+async def _calc_refund_amount(order: dict, item_ids: Optional[List[str]]) -> float:
+    if not item_ids:
+        return float(order.get("total", 0))
+    total = 0.0
+    for it in order.get("items", []):
+        if it["product_id"] in item_ids:
+            total += float(it["price"]) * int(it["qty"])
+    return round(total, 2)
+
 @api.post("/returns")
 async def create_return(body: ReturnIn, user=Depends(require_roles("customer"))):
     o = await db.orders.find_one({"id": body.order_id})
     if not o or o["user_id"] != user["id"]:
         raise HTTPException(status_code=404, detail="Order not found")
+    if o.get("status") != "delivered":
+        raise HTTPException(status_code=400, detail="Only delivered orders can be returned")
+    # Prevent duplicate open return per order
+    existing = await db.returns.find_one({"order_id": body.order_id, "status": {"$in": ["requested", "approved", "picked_up"]}})
+    if existing:
+        raise HTTPException(status_code=400, detail="A return is already in progress for this order")
+    # Return window check (based on last delivered timestamp)
+    delivered_at = None
+    for t in o.get("timeline", []):
+        if t.get("status") == "delivered":
+            delivered_at = t.get("at")
+    if delivered_at:
+        try:
+            dt = datetime.fromisoformat(delivered_at)
+            if datetime.now(timezone.utc) - dt > timedelta(days=RETURN_WINDOW_DAYS):
+                raise HTTPException(status_code=400, detail=f"Return window of {RETURN_WINDOW_DAYS} days has passed")
+        except ValueError:
+            pass
+    # Validate items belong to order
+    order_pids = {it["product_id"] for it in o.get("items", [])}
+    item_ids = body.item_product_ids or list(order_pids)
+    invalid = [p for p in item_ids if p not in order_pids]
+    if invalid:
+        raise HTTPException(status_code=400, detail="Some items do not belong to this order")
+
+    refund_amount = await _calc_refund_amount(o, item_ids)
     rid = str(uuid.uuid4())
     doc = {
-        "id": rid, "order_id": body.order_id, "user_id": user["id"],
-        "reason": body.reason, "status": "requested", "created_at": now_iso(),
+        "id": rid,
+        "order_id": body.order_id,
+        "user_id": user["id"],
+        "user_name": user["name"],
+        "reason": body.reason,
+        "item_product_ids": item_ids,
+        "refund_amount": refund_amount,
+        "refund_status": "pending",
+        "refund_txn": None,
+        "status": "requested",
+        "timeline": [{"status": "requested", "at": now_iso()}],
+        "created_at": now_iso(),
     }
     await db.returns.insert_one(doc)
     doc.pop("_id", None)
     return doc
 
 @api.get("/returns")
-async def list_returns(user=Depends(get_current_user)):
+async def list_returns(status_filter: Optional[str] = Query(None), user=Depends(get_current_user)):
+    filt: dict = {}
+    if status_filter:
+        filt["status"] = status_filter
     if user["role"] == "admin":
-        rs = await db.returns.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+        pass
     else:
-        rs = await db.returns.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(500)
+        filt["user_id"] = user["id"]
+    rs = await db.returns.find(filt, {"_id": 0}).sort("created_at", -1).to_list(500)
     return rs
+
+@api.get("/returns/{rid}")
+async def get_return(rid: str, user=Depends(get_current_user)):
+    r = await db.returns.find_one({"id": rid}, {"_id": 0})
+    if not r:
+        raise HTTPException(status_code=404, detail="Not found")
+    if user["role"] != "admin" and r["user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    # Enrich with order snapshot
+    o = await db.orders.find_one({"id": r["order_id"]}, {"_id": 0})
+    r["order"] = o
+    return r
 
 @api.post("/returns/{rid}/decision")
 async def decide_return(rid: str, body: KYCDecisionIn, _=Depends(require_roles("admin"))):
-    new_status = "approved" if body.approve else "rejected"
-    r = await db.returns.update_one({"id": rid}, {"$set": {"status": new_status, "note": body.note}})
-    if r.matched_count == 0:
+    r = await db.returns.find_one({"id": rid})
+    if not r:
         raise HTTPException(status_code=404, detail="Not found")
+    if r.get("status") != "requested":
+        raise HTTPException(status_code=400, detail=f"Cannot decide a return in status '{r.get('status')}'")
+    new_status = "approved" if body.approve else "rejected"
+    tl = r.get("timeline", [])
+    tl.append({"status": new_status, "at": now_iso(), "note": body.note})
+    update = {"status": new_status, "note": body.note, "timeline": tl}
+    if not body.approve:
+        update["refund_status"] = "not_applicable"
+    await db.returns.update_one({"id": rid}, {"$set": update})
     return {"ok": True, "status": new_status}
+
+@api.post("/returns/{rid}/pickup")
+async def mark_pickup(rid: str, _=Depends(require_roles("admin"))):
+    r = await db.returns.find_one({"id": rid})
+    if not r:
+        raise HTTPException(status_code=404, detail="Not found")
+    if r.get("status") != "approved":
+        raise HTTPException(status_code=400, detail="Return must be approved before pickup")
+    tl = r.get("timeline", [])
+    tl.append({"status": "picked_up", "at": now_iso()})
+    await db.returns.update_one({"id": rid}, {"$set": {"status": "picked_up", "timeline": tl}})
+    return {"ok": True, "status": "picked_up"}
+
+@api.post("/returns/{rid}/refund")
+async def issue_refund(rid: str, body: RefundIn, _=Depends(require_roles("admin"))):
+    r = await db.returns.find_one({"id": rid})
+    if not r:
+        raise HTTPException(status_code=404, detail="Not found")
+    if r.get("status") not in ("approved", "picked_up"):
+        raise HTTPException(status_code=400, detail="Return must be approved or picked up before refund")
+    if r.get("refund_status") == "refunded":
+        raise HTTPException(status_code=400, detail="Refund already issued")
+    refund_txn = f"REFUND-MOCK-{uuid.uuid4().hex[:10].upper()}"
+    tl = r.get("timeline", [])
+    tl.append({"status": "refunded", "at": now_iso(), "note": body.note, "refund_txn": refund_txn})
+    await db.returns.update_one({"id": rid}, {"$set": {
+        "status": "refunded",
+        "refund_status": "refunded",
+        "refund_txn": refund_txn,
+        "refunded_at": now_iso(),
+        "timeline": tl,
+    }})
+    return {"ok": True, "status": "refunded", "refund_txn": refund_txn, "refund_amount": r.get("refund_amount")}
+
+# ---------- Invoice (PDF) ----------
+def _build_invoice_pdf(order: dict, seller_map: dict) -> bytes:
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=18*mm, rightMargin=18*mm, topMargin=18*mm, bottomMargin=18*mm)
+    styles = getSampleStyleSheet()
+    h1 = ParagraphStyle('h1', parent=styles['Heading1'], fontSize=22, textColor=colors.HexColor('#E65100'))
+    small = ParagraphStyle('small', parent=styles['Normal'], fontSize=9, textColor=colors.HexColor('#666666'))
+    label = ParagraphStyle('label', parent=styles['Normal'], fontSize=9, textColor=colors.HexColor('#71717A'))
+    val = ParagraphStyle('val', parent=styles['Normal'], fontSize=11)
+    story = []
+
+    story.append(Paragraph("Mewada Mart", h1))
+    story.append(Paragraph("Tax Invoice / Bill of Supply", small))
+    story.append(Spacer(1, 8))
+
+    meta = [
+        [Paragraph("Invoice #", label), Paragraph(order["id"][:8].upper(), val),
+         Paragraph("Order Date", label), Paragraph(order.get("created_at", "")[:19].replace("T", " "), val)],
+        [Paragraph("Payment", label), Paragraph(f"{order.get('payment_method', 'razorpay').upper()} • {order.get('payment_status', 'paid').upper()}", val),
+         Paragraph("Txn ID", label), Paragraph(str(order.get("payment_txn", "-")), val)],
+    ]
+    t = Table(meta, colWidths=[70, 180, 70, 180])
+    t.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('BOTTOMPADDING', (0, 0), (-1, -1), 6)]))
+    story.append(t)
+    story.append(Spacer(1, 12))
+
+    story.append(Paragraph("<b>Ship To</b>", val))
+    story.append(Paragraph(order.get("user_name", ""), val))
+    story.append(Paragraph(order.get("address", ""), small))
+    story.append(Paragraph(f"Phone: {order.get('phone', '')}", small))
+    if order.get("tracking_number"):
+        story.append(Paragraph(f"Tracking: {order['tracking_number']}", small))
+    story.append(Spacer(1, 14))
+
+    header = ['#', 'Item', 'Sold by', 'Qty', 'Price', 'Total']
+    rows = [header]
+    subtotal = 0.0
+    for i, it in enumerate(order.get("items", []), start=1):
+        line = float(it["price"]) * int(it["qty"])
+        subtotal += line
+        rows.append([
+            str(i),
+            Paragraph(str(it.get("title", "")), val),
+            Paragraph(seller_map.get(it.get("seller_id"), "-"), small),
+            str(it["qty"]),
+            f"₹{it['price']}",
+            f"₹{round(line, 2)}",
+        ])
+    tbl = Table(rows, colWidths=[18, 210, 110, 30, 60, 60])
+    tbl.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#F4F4F5')),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.HexColor('#18181B')),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 9),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#FAFAFA')]),
+        ('GRID', (0, 0), (-1, -1), 0.25, colors.HexColor('#E4E4E7')),
+        ('ALIGN', (3, 1), (5, -1), 'RIGHT'),
+    ]))
+    story.append(tbl)
+    story.append(Spacer(1, 12))
+
+    summary = [
+        ['Subtotal', f"₹{round(subtotal, 2)}"],
+        ['Shipping', 'Free'],
+        ['Grand Total', f"₹{order.get('total', round(subtotal, 2))}"],
+    ]
+    st = Table(summary, colWidths=[380, 100])
+    st.setStyle(TableStyle([
+        ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+        ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+        ('TEXTCOLOR', (0, -1), (-1, -1), colors.HexColor('#E65100')),
+        ('FONTSIZE', (0, -1), (-1, -1), 12),
+        ('LINEABOVE', (0, -1), (-1, -1), 0.5, colors.HexColor('#E4E4E7')),
+        ('TOPPADDING', (0, -1), (-1, -1), 6),
+    ]))
+    story.append(st)
+
+    story.append(Spacer(1, 24))
+    story.append(Paragraph("Thank you for shopping with Mewada Mart!", small))
+    story.append(Paragraph("This is a system-generated invoice and does not require a signature.", small))
+
+    doc.build(story)
+    return buf.getvalue()
+
+@api.get("/orders/{oid}/invoice")
+async def download_invoice(oid: str, user=Depends(get_current_user)):
+    o = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if user["role"] == "customer" and o["user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    if user["role"] == "seller" and user["id"] not in o.get("seller_ids", []):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    seller_ids = list({it.get("seller_id") for it in o.get("items", []) if it.get("seller_id")})
+    seller_docs = await db.users.find({"id": {"$in": seller_ids}}, {"_id": 0, "id": 1, "store_name": 1, "name": 1}).to_list(100)
+    seller_map = {s["id"]: (s.get("store_name") or s.get("name") or "-") for s in seller_docs}
+    pdf_bytes = _build_invoice_pdf(o, seller_map)
+    filename = f"mewada-invoice-{o['id'][:8]}.pdf"
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
 
 # ---------- Admin ----------
 @api.get("/admin/dashboard")
